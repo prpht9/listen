@@ -49,9 +49,21 @@ fn record_audio(config: &Config) -> Result<Vec<f32>> {
         println!("[DEBUG] Using device: {}", device.name().unwrap_or_default());
     }
 
+    // Use device's native config to avoid unsupported stream errors
+    let default_cfg = device
+        .default_input_config()
+        .map_err(|e| ListenError::Audio(format!("Failed to get device config: {}", e)))?;
+
+    let native_rate = default_cfg.sample_rate().0;
+    let native_channels = default_cfg.channels();
+
+    if config.verbose {
+        println!("[DEBUG] Device native: {}Hz, {} ch", native_rate, native_channels);
+    }
+
     let cpal_config = cpal::StreamConfig {
-        channels: config.channels,
-        sample_rate: cpal::SampleRate(config.sample_rate),
+        channels: native_channels,
+        sample_rate: cpal::SampleRate(native_rate),
         buffer_size: cpal::BufferSize::Default,
     };
 
@@ -84,10 +96,53 @@ fn record_audio(config: &Config) -> Result<Vec<f32>> {
     let samples = recorded_samples.lock().unwrap().clone();
 
     if config.verbose {
-        println!("[DEBUG] Recorded {} samples", samples.len());
+        println!("[DEBUG] Recorded {} samples at {}Hz", samples.len(), native_rate);
     }
 
-    Ok(samples)
+    // Mix to mono
+    let mono = if native_channels > 1 {
+        mix_to_mono(&samples, native_channels as usize)
+    } else {
+        samples
+    };
+
+    // Resample to target rate (16kHz for Whisper)
+    let target_rate = config.sample_rate;
+    let resampled = if native_rate != target_rate {
+        resample_linear(&mono, native_rate, target_rate)
+    } else {
+        mono
+    };
+
+    if config.verbose {
+        println!("[DEBUG] Final: {} samples at {}Hz", resampled.len(), target_rate);
+    }
+
+    Ok(resampled)
+}
+
+fn mix_to_mono(samples: &[f32], channels: usize) -> Vec<f32> {
+    samples
+        .chunks(channels)
+        .map(|frame| frame.iter().sum::<f32>() / channels as f32)
+        .collect()
+}
+
+fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
+    let ratio = from_rate as f64 / to_rate as f64;
+    let output_len = (samples.len() as f64 / ratio) as usize;
+    let mut output = Vec::with_capacity(output_len);
+
+    for i in 0..output_len {
+        let src_pos = i as f64 * ratio;
+        let src_idx = src_pos as usize;
+        let frac = (src_pos - src_idx as f64) as f32;
+        let s0 = samples.get(src_idx).copied().unwrap_or(0.0);
+        let s1 = samples.get(src_idx + 1).copied().unwrap_or(s0);
+        output.push(s0 + (s1 - s0) * frac);
+    }
+
+    output
 }
 
 fn wait_for_stop_signal(config: &Config) -> Result<()> {
