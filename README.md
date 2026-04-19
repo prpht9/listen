@@ -58,13 +58,13 @@ listen -c           # send to claude
 listen -v           # verbose mode
 ```
 
-press SPACE to stop recording (default mode)
+press ENTER to stop recording (default mode)
 
 ### stopping modes
 
 **manual stop (default)**
 ```sh
-listen              # press SPACE to stop
+listen              # press ENTER to stop
 ```
 
 **auto-stop with silence detection (VAD)**
@@ -179,6 +179,36 @@ models ordered by speed/accuracy tradeoff:
 - development/testing: `tiny` or `base`
 - production: `small` or `medium`
 - mobile/termux: `tiny` (avoid medium/large due to memory)
+
+### downloading models
+
+models are **not downloaded automatically**. you must download them manually before first use. models are stored in `~/.cache/whisper/`.
+
+```sh
+# create model directory
+mkdir -p ~/.cache/whisper
+
+# download a model (replace base with tiny/small/medium/large)
+wget https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin \
+  -P ~/.cache/whisper/
+```
+
+**download all models at once:**
+```sh
+mkdir -p ~/.cache/whisper
+BASE=https://huggingface.co/ggerganov/whisper.cpp/resolve/main
+
+wget $BASE/ggml-tiny.bin   -P ~/.cache/whisper/
+wget $BASE/ggml-base.bin   -P ~/.cache/whisper/
+wget $BASE/ggml-small.bin  -P ~/.cache/whisper/
+wget $BASE/ggml-medium.bin -P ~/.cache/whisper/
+wget $BASE/ggml-large.bin  -P ~/.cache/whisper/
+```
+
+**verify downloads:**
+```sh
+ls -lh ~/.cache/whisper/
+```
 
 ## platform notes
 
@@ -351,5 +381,4 @@ rm -rf ~/.local/share/listen ~/.local/bin/listen
 - all processing happens locally on your device
 - no API keys required
 - no cloud services or external dependencies
-- first run downloads the specified Whisper model (~75MB-3GB)
-- models are cached for future use
+- models must be downloaded manually to `~/.cache/whisper/` before first use (see [downloading models](#downloading-models))
