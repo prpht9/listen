@@ -151,14 +151,14 @@ fn output_result(text: &str, config: &Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::Args;
+    use crate::cli::Cli;
     use clap::Parser;
     use hound::{SampleFormat, WavSpec, WavWriter};
     use tempfile::NamedTempFile;
 
     fn test_config() -> Config {
-        let args = Args::parse_from(&["listen", "--quiet"]);
-        Config::from_args(&args).unwrap()
+        let cli = Cli::parse_from(&["listen", "--quiet"]);
+        Config::from_args(&cli.args).unwrap()
     }
 
     fn create_test_wav(sample_rate: u32, samples: &[i16]) -> NamedTempFile {

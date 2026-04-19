@@ -2,6 +2,7 @@ use crate::config::Config;
 use crate::error::{ListenError, Result};
 use crate::transcribe;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub async fn record_and_transcribe(config: &Config) -> Result<()> {
@@ -88,8 +89,8 @@ fn record_audio(config: &Config) -> Result<Vec<f32>> {
         .play()
         .map_err(|e| ListenError::Audio(format!("Failed to start stream: {}", e)))?;
 
-    // Wait for space key press
-    wait_for_stop_signal(config)?;
+    // Wait for stop condition (VAD, spacebar, or signal)
+    wait_for_stop_signal(config, &recorded_samples, native_rate)?;
 
     drop(stream);
 
@@ -145,27 +146,104 @@ fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
     output
 }
 
-fn wait_for_stop_signal(config: &Config) -> Result<()> {
-    use std::io::Read;
+fn wait_for_stop_signal(
+    config: &Config,
+    samples: &Arc<Mutex<Vec<f32>>>,
+    native_rate: u32,
+) -> Result<()> {
+    if config.vad_enabled {
+        // Minimum 1s of audio before VAD can fire
+        let min_samples = native_rate as usize;
+        let vad_threshold = config.vad_threshold;
 
-    if config.signal_mode {
+        let samples_for_vad = samples.clone();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_flag_vad = stop_flag.clone();
+
+        // chunk_samples: how many samples correspond to one 200ms chunk at native rate
+        let chunk_samples = (native_rate as f32 * 0.2) as usize;
+        // how many consecutive silent chunks == vad_duration
+        let silent_chunks_needed = (config.vad_duration / 0.2).ceil() as usize;
+        // max wait before forcing stop: 1s min + 2 * vad_duration
+        let max_wait = std::time::Duration::from_secs_f32(1.0 + 2.0 * config.vad_duration);
+
+        std::thread::spawn(move || {
+            let mut prev_len = 0usize;
+            let mut consecutive_silent = 0usize;
+            let start = std::time::Instant::now();
+
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+
+                // Max timeout safety net
+                if start.elapsed() >= max_wait {
+                    stop_flag_vad.store(true, Ordering::Relaxed);
+                    return;
+                }
+
+                let s = samples_for_vad.lock().unwrap();
+                let len = s.len();
+
+                // Wait until minimum 1s of audio is collected
+                if len < min_samples {
+                    prev_len = len;
+                    continue;
+                }
+
+                // Need at least one new chunk since last check
+                if len < prev_len + chunk_samples {
+                    continue;
+                }
+
+                // Compute RMS of the newly accumulated chunk
+                let chunk_start = len.saturating_sub(chunk_samples);
+                let chunk = &s[chunk_start..len];
+                let rms = (chunk.iter().map(|&x| x * x).sum::<f32>() / chunk.len() as f32).sqrt();
+
+                prev_len = len;
+                drop(s);
+
+                if rms < vad_threshold {
+                    consecutive_silent += 1;
+                    if consecutive_silent >= silent_chunks_needed {
+                        stop_flag_vad.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                } else {
+                    consecutive_silent = 0;
+                }
+            }
+        });
+
+        loop {
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    } else if config.signal_mode {
         // TODO: Implement SIGUSR1 signal handling
         std::thread::sleep(std::time::Duration::from_secs(30));
     } else {
-        // Wait for spacebar
-        let mut stdin = std::io::stdin();
-        let mut buffer = [0u8; 1];
+        // Wait for spacebar; break on EOF (e.g. piped stdin in MCP mode)
+        wait_for_key_press(&mut std::io::stdin());
+    }
 
-        loop {
-            if stdin.read_exact(&mut buffer).is_ok() {
+    Ok(())
+}
+
+fn wait_for_key_press(reader: &mut impl std::io::Read) {
+    let mut buffer = [0u8; 1];
+    loop {
+        match reader.read_exact(&mut buffer) {
+            Ok(()) => {
                 if buffer[0] == b' ' || buffer[0] == b'\n' {
                     break;
                 }
             }
+            Err(_) => break, // EOF or pipe closed
         }
     }
-
-    Ok(())
 }
 
 fn output_transcription(text: &str, config: &Config) -> Result<()> {
@@ -198,12 +276,12 @@ fn output_transcription(text: &str, config: &Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::Args;
+    use crate::cli::Cli;
     use clap::Parser;
 
     fn test_config() -> Config {
-        let args = Args::parse_from(&["listen", "--quiet"]);
-        Config::from_args(&args).unwrap()
+        let cli = Cli::parse_from(&["listen", "--quiet"]);
+        Config::from_args(&cli.args).unwrap()
     }
 
     // --- mix_to_mono ---
@@ -314,5 +392,42 @@ mod tests {
 
         let result = output_transcription("test", &config);
         assert!(result.is_ok());
+    }
+
+    // --- wait_for_key_press ---
+
+    #[test]
+    fn test_key_press_space_stops() {
+        let mut input = std::io::Cursor::new(b" ");
+        wait_for_key_press(&mut input);
+        // returns without hanging
+    }
+
+    #[test]
+    fn test_key_press_enter_stops() {
+        let mut input = std::io::Cursor::new(b"\n");
+        wait_for_key_press(&mut input);
+    }
+
+    #[test]
+    fn test_key_press_eof_stops() {
+        let mut input = std::io::Cursor::new(b"");
+        wait_for_key_press(&mut input);
+    }
+
+    #[test]
+    fn test_key_press_ignores_other_chars_then_space() {
+        // 'a', 'b', 'c', then space — should stop after the space
+        let mut input = std::io::Cursor::new(b"abc ");
+        wait_for_key_press(&mut input);
+        // cursor should have consumed up to and including the space
+        assert_eq!(input.position(), 4);
+    }
+
+    #[test]
+    fn test_key_press_ignores_other_chars_then_enter() {
+        let mut input = std::io::Cursor::new(b"xyz\n");
+        wait_for_key_press(&mut input);
+        assert_eq!(input.position(), 4);
     }
 }

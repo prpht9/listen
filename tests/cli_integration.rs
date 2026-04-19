@@ -296,3 +296,151 @@ fn test_json_output_from_file() {
     assert!(parsed.get("language").is_some());
     assert!(parsed.get("model").is_some());
 }
+
+// --- Config subcommand integration tests ---
+
+#[test]
+fn test_config_help() {
+    let output = Command::new(listen_bin())
+        .args(&["config", "--help"])
+        .output()
+        .expect("Failed to execute command");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("--show"));
+    assert!(stdout.contains("--reset"));
+    assert!(stdout.contains("--language"));
+    assert!(stdout.contains("--model"));
+}
+
+#[test]
+fn test_config_show_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = Command::new(listen_bin())
+        .env("HOME", tmp.path())
+        .args(&["config", "--show"])
+        .output()
+        .expect("Failed to execute command");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Empty config should produce valid JSON
+    let _: serde_json::Value = serde_json::from_str(stdout.trim()).expect("Expected valid JSON");
+}
+
+#[test]
+fn test_config_set_and_show() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Set language and model
+    let output = Command::new(listen_bin())
+        .env("HOME", tmp.path())
+        .args(&["config", "-l", "fr", "-m", "tiny"])
+        .output()
+        .expect("Failed to execute command");
+    assert!(output.status.success());
+
+    // Show and verify
+    let output = Command::new(listen_bin())
+        .env("HOME", tmp.path())
+        .args(&["config", "--show"])
+        .output()
+        .expect("Failed to execute command");
+    assert!(output.status.success());
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).expect("Expected valid JSON");
+    assert_eq!(parsed["language"], "fr");
+    assert_eq!(parsed["model"], "tiny");
+}
+
+#[test]
+fn test_config_reset() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Set some config
+    Command::new(listen_bin())
+        .env("HOME", tmp.path())
+        .args(&["config", "-l", "fr"])
+        .output()
+        .expect("Failed to execute command");
+
+    // Reset
+    let output = Command::new(listen_bin())
+        .env("HOME", tmp.path())
+        .args(&["config", "--reset"])
+        .output()
+        .expect("Failed to execute command");
+    assert!(output.status.success());
+
+    // Show should return empty/default config
+    let output = Command::new(listen_bin())
+        .env("HOME", tmp.path())
+        .args(&["config", "--show"])
+        .output()
+        .expect("Failed to execute command");
+    assert!(output.status.success());
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).expect("Expected valid JSON");
+    assert!(parsed.get("language").is_none() || parsed["language"].is_null());
+}
+
+#[test]
+fn test_config_toggle_verbose() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Toggle verbose on
+    Command::new(listen_bin())
+        .env("HOME", tmp.path())
+        .args(&["config", "--verbose"])
+        .output()
+        .expect("Failed to execute command");
+
+    let output = Command::new(listen_bin())
+        .env("HOME", tmp.path())
+        .args(&["config", "--show"])
+        .output()
+        .expect("Failed to execute command");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).expect("Expected valid JSON");
+    assert_eq!(parsed["verbose"], true);
+
+    // Toggle verbose off
+    Command::new(listen_bin())
+        .env("HOME", tmp.path())
+        .args(&["config", "--verbose"])
+        .output()
+        .expect("Failed to execute command");
+
+    let output = Command::new(listen_bin())
+        .env("HOME", tmp.path())
+        .args(&["config", "--show"])
+        .output()
+        .expect("Failed to execute command");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).expect("Expected valid JSON");
+    assert_eq!(parsed["verbose"], false);
+}
+
+#[test]
+fn test_config_set_vad() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    let output = Command::new(listen_bin())
+        .env("HOME", tmp.path())
+        .args(&["config", "--vad", "3.5"])
+        .output()
+        .expect("Failed to execute command");
+    assert!(output.status.success());
+
+    let output = Command::new(listen_bin())
+        .env("HOME", tmp.path())
+        .args(&["config", "--show"])
+        .output()
+        .expect("Failed to execute command");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(stdout.trim()).expect("Expected valid JSON");
+    assert_eq!(parsed["vad_duration"], 3.5);
+}

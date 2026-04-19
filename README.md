@@ -12,9 +12,6 @@ minimal audio transcription tool
 - multiple stopping modes: manual (SPACE), auto (VAD), signal (SIGUSR1)
 - scripting support with JSON output and quiet mode
 - persistent configuration
-- HTTP API server mode
-- claude integration
-- clipboard support
 - works on macOS, Linux, Android (Termux)
 
 ## install
@@ -54,11 +51,10 @@ listen              # record and transcribe (english)
 listen -l es        # spanish
 listen -l fr        # french
 listen -m medium    # better model
-listen -c           # send to claude
 listen -v           # verbose mode
 ```
 
-press ENTER to stop recording (default mode)
+press ENTER (or SPACE) to stop recording (default mode). sending EOF (ctrl-D or closing stdin) also stops recording — useful for scripting.
 
 ### stopping modes
 
@@ -69,9 +65,12 @@ listen              # press ENTER to stop
 
 **auto-stop with silence detection (VAD)**
 ```sh
+listen --vad 4      # stop after 4 seconds of silence (default duration)
 listen --vad 2      # stop after 2 seconds of silence
 listen --vad 3      # stop after 3 seconds of silence
 ```
+
+VAD uses RMS energy on 200ms chunks. silence threshold: `0.02`. minimum 1 second of audio before VAD can fire.
 
 **signal control (for scripts/automation)**
 ```sh
@@ -86,7 +85,6 @@ kill -SIGUSR1 $PID  # stop recording
 listen -f audio.mp3           # transcribe audio file
 listen -f audio.wav -l es     # transcribe with language
 listen -f audio.m4a -m medium # transcribe with better model
-listen -f audio.mp3 -c        # transcribe and send to claude
 ```
 
 supports: mp3, wav, m4a, flac, ogg, and other formats supported by ffmpeg
@@ -96,13 +94,42 @@ supports: mp3, wav, m4a, flac, ogg, and other formats supported by ffmpeg
 # output options
 listen --quiet                           # no UI, just text
 listen --json                            # JSON output
-listen --clipboard                       # copy to clipboard
 listen -o transcript.txt                 # save to file
 
 # combine flags for automation
 listen --quiet --json -o output.json     # silent JSON output
 listen --quiet --json --signal-mode      # for background recording
 listen --vad 2 --json                    # auto-stop with JSON
+```
+
+### MCP stdio server
+
+listen can run as an [MCP](https://modelcontextprotocol.io) stdio server, exposing a `listen_voice` tool for AI assistants (Claude Code, etc.).
+
+```sh
+listen --stdio
+```
+
+reads JSON-RPC 2.0 from stdin, writes responses to stdout. VAD is used automatically to detect end of speech.
+
+**tool: `listen_voice`**
+
+| parameter | type | default | description |
+|-----------|------|---------|-------------|
+| model | string | base | whisper model size |
+| language | string | es | language code |
+| verbose | boolean | false | verbose output |
+
+**configure in Claude Code** (`~/.claude/settings.json` or `.claude/settings.json`):
+```json
+{
+  "mcpServers": {
+    "listen": {
+      "command": "listen",
+      "args": ["--stdio"]
+    }
+  }
+}
 ```
 
 **example: background recording with signal**
@@ -121,40 +148,21 @@ cat output.json
 ```sh
 listen config -l es           # set spanish as default language
 listen config -m tiny         # set tiny model as default
-listen config --vad 3         # enable VAD with 3s silence
+listen config --vad 3         # enable VAD with 3s silence (persisted; omit to disable)
 listen config --signal-mode   # toggle signal mode on/off
 listen config --verbose       # toggle verbose mode
-listen config --claude        # toggle claude integration
 listen config --show          # view current config
 listen config --reset         # delete config file
 ```
 
-**server configuration**
-```sh
-listen config --host 0.0.0.0  # set server host
-listen config --port 8080     # set server port
-```
-
 configuration is saved to `~/.listen/config.json`
 
-**precedence**: CLI args > config file > defaults
+**precedence**: CLI args > persisted config > hardcoded defaults (`es`, `base`, VAD off)
 
 ```sh
 listen config -l es -m tiny  # save defaults
 listen                       # uses: es, tiny (from config)
 listen -l en                 # uses: en (override), tiny (from config)
-```
-
-### http api server
-```sh
-listen -s                              # start server on :5000
-listen -s --port 8080 --host 127.0.0.1
-listen -s -m medium -l es              # server with specific model/language
-
-# test the server
-curl http://localhost:5000/health
-curl -X POST -F "audio=@file.mp3" http://localhost:5000/transcribe
-curl -X POST -F "audio=@file.mp3" -F "language=es" http://localhost:5000/transcribe
 ```
 
 ## models
@@ -241,45 +249,19 @@ termux-microphone-record -q
 
 ### running tests
 
-**quick start**
 ```sh
-./run_tests.sh              # run all tests
-./run_tests.sh quick        # quick run (minimal output)
-./run_tests.sh coverage     # run with coverage report
-./run_tests.sh config       # run only config tests
-./run_tests.sh listen       # run only listen tests
-```
-
-**using pytest directly**
-```sh
-# run all tests
-pytest
-
-# run with coverage report
-pytest --cov=. --cov-report=html
-
-# run specific test file
-pytest test_config.py -v
-
-# run specific test class
-pytest test_config.py::TestConfigDefaults -v
-
-# run specific test
-pytest test_config.py::TestConfigDefaults::test_get_defaults -v
+cargo test                         # run all tests
+cargo test --test cli_integration  # integration tests only
+cargo test -- --ignored            # tests requiring whisper model
 ```
 
 ### test structure
-- `test_config.py` - tests for configuration management
-- `test_listen.py` - tests for CLI and main functionality
-- `conftest.py` - shared fixtures and test utilities
-- `pytest.ini` - pytest configuration
-
-### coverage
-view coverage report after running tests with `--cov-report=html`:
-```sh
-open htmlcov/index.html  # mac
-xdg-open htmlcov/index.html  # linux
-```
+- `src/cli.rs` - CLI parsing tests
+- `src/config.rs` - configuration and merge logic tests
+- `src/audio.rs` - audio processing tests
+- `src/transcribe.rs` - transcription tests
+- `src/error.rs` - error type tests
+- `tests/cli_integration.rs` - end-to-end CLI integration tests
 
 ## command reference
 
@@ -289,7 +271,6 @@ xdg-open htmlcov/index.html  # linux
 ```sh
 listen                    # default: record from microphone
 listen -f FILE            # transcribe audio file
-listen -s                 # start HTTP API server
 listen config             # manage configuration
 ```
 
@@ -297,13 +278,12 @@ listen config             # manage configuration
 ```sh
 -l, --language LANG       # language code (en, es, fr, de, etc.)
 -m, --model MODEL         # whisper model (tiny, base, small, medium, large)
--c, --claude              # send transcription to claude
 -v, --verbose             # verbose debug output
 ```
 
 **stopping modes**
 ```sh
-# default: press SPACE to stop
+# default: press ENTER or SPACE to stop (EOF also stops)
 --vad SECONDS             # auto-stop after N seconds of silence
 --signal-mode             # stop with SIGUSR1 signal
 ```
@@ -312,14 +292,24 @@ listen config             # manage configuration
 ```sh
 -q, --quiet               # no UI, only transcription text
 -j, --json                # output in JSON format
---clipboard               # copy transcription to clipboard
 -o, --output FILE         # write transcription to file
+--status-file FILE        # write real-time status to JSON file
+--stdio                   # run as MCP stdio server (JSON-RPC)
 ```
 
-**server options**
+**config subcommand**
 ```sh
---host HOST               # server host (default: 0.0.0.0)
---port PORT               # server port (default: 5000)
+listen config --show      # view current config
+listen config --reset     # reset to defaults
+listen config -l LANG     # set default language
+listen config -m MODEL    # set default model
+listen config --vad SEC   # set default VAD duration
+listen config --verbose   # toggle verbose
+listen config --quiet     # toggle quiet
+listen config --json      # toggle JSON output
+listen config --signal-mode   # toggle signal mode
+listen config --codevoice     # toggle codevoice
+listen config --fast-mode     # toggle fast mode
 ```
 
 ### examples
@@ -344,12 +334,6 @@ listen --vad 2 --json              # auto-stop with JSON
 listen --signal-mode --quiet &     # background recording
 ```
 
-**server**
-```sh
-listen -s                          # start server
-listen -s --port 8080 -m medium    # custom port and model
-```
-
 ## uninstall
 
 **homebrew**
@@ -368,7 +352,6 @@ sudo pacman -R listen
 **termux**
 ```sh
 rm $PREFIX/bin/listen
-pip uninstall openai-whisper sounddevice numpy scipy
 ```
 
 **manual install**
