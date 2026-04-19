@@ -283,7 +283,7 @@ listen config             # manage configuration
 
 **stopping modes**
 ```sh
-# default: press ENTER or SPACE to stop (EOF also stops)
+# default: press ENTER to stop (EOF also stops)
 --vad SECONDS             # auto-stop after N seconds of silence
 --signal-mode             # stop with SIGUSR1 signal
 ```

@@ -28,7 +28,7 @@ pub async fn record_and_transcribe(config: &Config) -> Result<()> {
 
 fn print_recording_start(config: &Config) {
     println!("\x1b[2J\x1b[H"); // Clear screen and home cursor
-    println!("● Recording... Press SPACE to stop");
+    println!("● Recording... Press ENTER to stop");
 
     if config.signal_mode {
         println!("  (or send SIGUSR1: kill -SIGUSR1 {})", std::process::id());
