@@ -194,3 +194,125 @@ fn output_transcription(text: &str, config: &Config) -> Result<()> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::Args;
+    use clap::Parser;
+
+    fn test_config() -> Config {
+        let args = Args::parse_from(&["listen", "--quiet"]);
+        Config::from_args(&args).unwrap()
+    }
+
+    // --- mix_to_mono ---
+
+    #[test]
+    fn test_mix_stereo() {
+        let input = vec![1.0, 0.0, 0.5, 0.5];
+        let result = mix_to_mono(&input, 2);
+        assert_eq!(result, vec![0.5, 0.5]);
+    }
+
+    #[test]
+    fn test_mix_mono_passthrough() {
+        let input = vec![0.1, 0.2, 0.3];
+        let result = mix_to_mono(&input, 1);
+        assert_eq!(result, vec![0.1, 0.2, 0.3]);
+    }
+
+    #[test]
+    fn test_mix_three_channels() {
+        let input = vec![0.3, 0.6, 0.9, 1.0, 0.0, 0.5];
+        let result = mix_to_mono(&input, 3);
+        assert_eq!(result.len(), 2);
+        assert!((result[0] - 0.6).abs() < 1e-6);
+        assert!((result[1] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_mix_empty() {
+        let result = mix_to_mono(&[], 2);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn test_mix_negative_cancellation() {
+        let input = vec![-1.0, 1.0];
+        let result = mix_to_mono(&input, 2);
+        assert_eq!(result.len(), 1);
+        assert!((result[0] - 0.0).abs() < 1e-6);
+    }
+
+    // --- resample_linear ---
+
+    #[test]
+    fn test_resample_same_rate() {
+        let input: Vec<f32> = (0..100).map(|i| i as f32 / 100.0).collect();
+        let result = resample_linear(&input, 16000, 16000);
+        assert_eq!(result.len(), input.len());
+        for (a, b) in result.iter().zip(input.iter()) {
+            assert!((a - b).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn test_resample_48k_to_16k() {
+        let input: Vec<f32> = (0..480).map(|i| i as f32 / 480.0).collect();
+        let result = resample_linear(&input, 48000, 16000);
+        // 3:1 ratio, output should be ~160 samples
+        assert!((result.len() as i32 - 160).abs() <= 1);
+    }
+
+    #[test]
+    fn test_resample_8k_to_16k() {
+        let input: Vec<f32> = (0..80).map(|i| i as f32 / 80.0).collect();
+        let result = resample_linear(&input, 8000, 16000);
+        // 1:2 ratio, output should be ~160 samples
+        assert!((result.len() as i32 - 160).abs() <= 1);
+    }
+
+    #[test]
+    fn test_resample_empty() {
+        let result = resample_linear(&[], 48000, 16000);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn test_resample_single_sample() {
+        // 3:1 downsample: 1 sample → 0 output (integer truncation)
+        let result = resample_linear(&[0.5], 48000, 16000);
+        assert!(result.is_empty());
+
+        // 1:2 upsample: 1 sample → 2 output, should not panic on bounds
+        let result = resample_linear(&[0.5], 8000, 16000);
+        assert_eq!(result.len(), 2);
+        assert!((result[0] - 0.5).abs() < 1e-6);
+    }
+
+    // --- output_transcription ---
+
+    #[test]
+    fn test_output_writes_file() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let path = tmp.path().to_str().unwrap().to_string();
+
+        let mut config = test_config();
+        config.output_file = Some(path.clone());
+
+        output_transcription("hello world", &config).unwrap();
+
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(contents, "hello world");
+    }
+
+    #[test]
+    fn test_output_no_file() {
+        let mut config = test_config();
+        config.output_file = None;
+
+        let result = output_transcription("test", &config);
+        assert!(result.is_ok());
+    }
+}
