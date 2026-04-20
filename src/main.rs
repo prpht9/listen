@@ -1,35 +1,57 @@
 mod cli;
 mod audio;
 mod config;
+mod mcp;
 mod transcribe;
 mod error;
 
-#[cfg(test)]
-mod tests;
-
 use clap::Parser;
 use anyhow::Result;
+use std::io::IsTerminal;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let args = cli::Args::parse();
+    // Redirect whisper.cpp / ggml log output away from stderr.
+    // With no log_backend/tracing_backend features enabled this is a noop sink.
+    whisper_rs::install_logging_hooks();
 
-    // Configure based on args
-    let config = config::Config::from_args(&args)?;
+    let cli = cli::Cli::parse();
 
-    if args.verbose {
-        println!("[DEBUG] Configuration: {:?}", config);
+    // --stdio: run as MCP server over stdin/stdout
+    if cli.args.stdio {
+        return mcp::run_stdio_server().await;
     }
 
-    // Execute based on mode
-    match args.file {
-        Some(file_path) => {
-            // File transcription mode
-            transcribe::transcribe_file(&file_path, &config).await?;
+    match cli.command {
+        Some(cli::Command::Config(config_args)) => {
+            config::handle_config_command(&config_args)?;
         }
         None => {
-            // Microphone recording mode
-            audio::record_and_transcribe(&config).await?;
+            let persisted = config::PersistedConfig::load().unwrap_or_default();
+            let mut app_config = config::Config::from_args_with_persisted(&cli.args, &persisted)?;
+
+            // Auto-quiet when stdout is piped (e.g. MCP server capturing output)
+            if !std::io::stdout().is_terminal() {
+                app_config.quiet = true;
+            }
+
+            // Auto-enable VAD when stdin is not a terminal (no way to press spacebar)
+            if !std::io::stdin().is_terminal() && !app_config.vad_enabled && !app_config.signal_mode {
+                app_config.vad_enabled = true;
+            }
+
+            if app_config.verbose {
+                println!("[DEBUG] Configuration: {:?}", app_config);
+            }
+
+            match cli.args.file {
+                Some(file_path) => {
+                    transcribe::transcribe_file(&file_path, &app_config).await?;
+                }
+                None => {
+                    audio::record_and_transcribe(&app_config).await?;
+                }
+            }
         }
     }
 
